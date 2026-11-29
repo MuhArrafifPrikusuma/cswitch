@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,7 +124,10 @@ func isEmptyPath(path string) bool {
 
 // automatically unwrap if there is directory within paths
 func unwrapPaths(paths []string) (allPaths []string, err error) {
+	log.Println("wait")
+	defer log.Println("finished")
 	var g errgroup.Group
+
 	ch := make(chan string, 128)
 	buffer := make([]string, 0, 128)
 	for _, path := range paths {
@@ -135,13 +139,15 @@ func unwrapPaths(paths []string) (allPaths []string, err error) {
 			return unwrapPath(path, ch)
 		})
 	}
-	err = g.Wait()
-	if err != nil {
-		return nil, err
-	}
-	close(ch)
+	go func() {
+		err = g.Wait()
+		close(ch)
+	}()
 	for path := range ch {
 		buffer = append(buffer, path)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return buffer, nil
 }
