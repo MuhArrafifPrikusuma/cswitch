@@ -2,8 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // root marker acts as an assertion that every path that reaches this point
@@ -115,6 +119,56 @@ func safeRelativePath(path string) bool {
 
 func isEmptyPath(path string) bool {
 	return path == "" || path == "." || path == ".."
+}
+
+// automatically unwrap if there is directory within paths
+func unwrapPaths(paths []string) (allPaths []string, err error) {
+	var g errgroup.Group
+	ch := make(chan string, 128)
+	buffer := make([]string, 0, 128)
+	for _, path := range paths {
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		g.Go(func() error {
+			return unwrapPath(path, ch)
+		})
+	}
+	err = g.Wait()
+	if err != nil {
+		return nil, err
+	}
+	close(ch)
+	for path := range ch {
+		buffer = append(buffer, path)
+	}
+	return buffer, nil
+}
+
+func unwrapPath(path string, ch chan string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return unwrapDir(path, ch)
+	}
+	ch <- path
+	return nil
+}
+
+func unwrapDir(basepath string, ch chan string) error {
+	return filepath.WalkDir(basepath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ch <- path
+		return nil
+	})
 }
 
 // ensure path is safely contained within the root directory preventing
