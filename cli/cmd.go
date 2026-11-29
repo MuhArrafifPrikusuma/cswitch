@@ -107,9 +107,13 @@ func (cmd *Command) GetInfo() (Info, error) {
 	return info, nil
 }
 
-func (info *Info) AddTrackedFiles(paths []string) error {
-	added := make([]string, 0, len(paths))
-	for _, path := range paths {
+func (info *Info) AddTrackedFiles(rawPaths []string) error {
+	files, err := unwrapPaths(rawPaths)
+	if err != nil {
+		return err
+	}
+	added := make([]string, 0, len(files))
+	for _, path := range files {
 		abs, err := normalizePathToTrack(path)
 		if err != nil {
 			return err
@@ -124,7 +128,7 @@ func (info *Info) AddTrackedFiles(paths []string) error {
 		info.Tracking = info.Tracking[:len(info.Tracking)-len(added)]
 		return err
 	}
-	err := info.syncAllAddedFiles()
+	err = info.syncAllAddedFiles()
 	if err != nil {
 		return err
 	}
@@ -138,7 +142,25 @@ func (info *Info) AddTrackedFile(path string) error {
 	return info.AddTrackedFiles([]string{path})
 }
 
-func (info *Info) RemoveTrackedFiles(paths []string) error {
+// RemoveTrackedFiles removes each path in paths from Tracking list.
+//
+// If path points to a symlink, it copies the target file's contents into
+// a new regular file in place of the symlink.
+//
+// This function also automatically remove every path in Paths from
+// every single configuration context.
+//
+// # Behavior
+//
+//   - Regular files are untracked without toching disk contents.
+//   - Symlinks are turned into regular files before untracking
+//     to prevent dangling links.
+//   - Sync all configuration context by removing untracked files across every context.
+func (info *Info) RemoveTrackedFiles(rawPaths []string) error {
+	paths, err := unwrapPaths(rawPaths)
+	if err != nil {
+		return err
+	}
 	if len(paths) == 0 {
 		log.Println("here somehow")
 		return nil
@@ -201,24 +223,24 @@ func normalizePathToTrack(path string) (string, error) {
 		return "", err
 	}
 
-	in, err := os.Lstat(abs)
+	info, err := os.Lstat(abs)
 	if err != nil {
 		return "", err
 	}
-	if in.IsDir() {
+	if info.IsDir() {
 		return "", fmt.Errorf("cannot track directory %q", abs)
 	}
-	if in.Mode()&os.ModeSymlink != 0 {
+	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := filepath.EvalSymlinks(abs)
 		if err != nil {
 			return "", err
 		}
-		in, err = os.Stat(target)
+		info, err = os.Stat(target)
 		if err != nil {
 			return "", err
 		}
 	}
-	if !in.Mode().IsRegular() {
+	if !info.Mode().IsRegular() {
 		return "", errors.New("only regular files can be tracked")
 	}
 	return abs, nil

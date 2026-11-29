@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -315,11 +314,9 @@ func (ctx *Context) removeFile(shortpath string) error {
 		return fmt.Errorf("invalid generated path %q", shortpath)
 	}
 	path := ctx.fullContextPath(shortpath)
-	log.Println("is this shit even fullpath:", path)
 	if !pathWithin(ctx.Path, path) {
 		return fmt.Errorf("generated path %q escapes context directory", shortpath)
 	}
-	log.Println("about to remove:", path)
 	return os.Remove(path)
 }
 
