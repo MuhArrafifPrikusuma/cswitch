@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,8 +124,6 @@ func isEmptyPath(path string) bool {
 
 // automatically unwrap if there is directory within paths
 func unwrapPaths(paths []string) (allPaths []string, err error) {
-	log.Println("wait")
-	defer log.Println("finished")
 	var g errgroup.Group
 
 	ch := make(chan string, 128)
@@ -193,6 +191,91 @@ func pathWithin(root, path string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func removeEmptyDirs(paths []string) error {
+	toRemove, err := findEmptyDirs(paths)
+	if err != nil {
+		return err
+	}
+	return removeDirs(toRemove)
+}
+
+func removeDirs(paths []string) error {
+	for _, path := range paths {
+		if !pathWithin(cswitch_dir, path) {
+			return errors.New("Cannot remove paths outside cswitch directory")
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func findEmptyDirs(paths []string) ([]string, error) {
+	buffer := make([]string, 0, len(paths))
+	for _, path := range paths {
+		yes, err := isDirEmpty(path)
+		switch {
+		case errors.Is(err, ErrNotADirectory):
+		case err != nil:
+			return nil, err
+		}
+		if yes {
+			buffer = append(buffer, path)
+		}
+	}
+	return buffer, nil
+}
+
+var ErrNotADirectory = fmt.Errorf("not a directory")
+
+func isDirEmpty(dirPath string) (bool, error) {
+	if !safeRelativePath(dirPath) {
+		return false, fmt.Errorf("invalid path %q", dirPath)
+	}
+	info, err := os.Stat(dirPath)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%q is %w", dirPath, ErrNotADirectory)
+	}
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return false, err
+	}
+	return len(entries) == 0, nil
+}
+
+// find nested dir within dirPath, this function will only scratch the surface directory
+// and will not traverse nested directory
+func findNestedDirs(dirPath string) ([]string, error) {
+	dirs := make([]string, 0, 128)
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(dirPath, entry.Name()))
+		}
+	}
+	return dirs, nil
+}
+
+func ignoreHidden(paths []string) []string {
+	newPaths := make([]string, 0, len(paths))
+	for _, path := range paths {
+		_, file := filepath.Split(path)
+		if strings.HasPrefix(file, ".") {
+			continue
+		}
+		newPaths = append(newPaths, path)
+	}
+	return newPaths
 }
 
 func containsValue(m map[string]string, value string) bool {
