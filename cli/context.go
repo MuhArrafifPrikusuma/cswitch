@@ -320,6 +320,14 @@ func (ctx *Context) removeFile(shortpath string) error {
 	return os.Remove(path)
 }
 
+func (ctx *Context) removeEmptyDirs() error {
+	dirs, err := findNestedDirs(ctx.Path)
+	if err != nil {
+		return err
+	}
+	return removeEmptyDirs(dirs)
+}
+
 // delete this context
 func (ctx *Context) delete() error {
 	return os.RemoveAll(ctx.Path)
@@ -334,7 +342,11 @@ func (ctx *Context) syncAddedFiles() error {
 }
 
 func (ctx *Context) syncRemovedFiles(toRemove []string) error {
-	return ctx.removeFiles(toRemove)
+	err := ctx.removeFiles(toRemove)
+	if err != nil {
+		return err
+	}
+	return ctx.removeEmptyDirs()
 }
 
 func (ctx Context) Eql(other Context) bool {
