@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/pelletier/go-toml"
@@ -28,8 +29,13 @@ type Info struct {
 	Paths          map[string]string
 }
 
-func (*Info) SetInfoDir(dir string) {
-	cswitch_dir = filepath.Clean(dir)
+func (*Info) SetInfoDir(dir string) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	cswitch_dir = abs
+	return nil
 }
 
 func (info *Info) getInfo() (bool, error) {
@@ -103,11 +109,28 @@ func (info *Info) syncAllAddedFiles() error {
 
 func (info *Info) syncAllRemovedFiles(toRemove []string) error {
 	var g errgroup.Group
-	for _, name := range info.Contexts {
+	contexts := make(chan string, len(info.Contexts))
+
+	workers := runtime.NumCPU()
+	if workers < 0 {
+		workers = 1
+	}
+
+	for range workers {
 		g.Go(func() error {
-			return info.syncRemovedFiles(name, toRemove)
+			for ctx := range contexts {
+				err := info.syncRemovedFiles(ctx, toRemove)
+				if err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	}
+	for _, ctxName := range info.Contexts {
+		contexts <- ctxName
+	}
+	close(contexts)
 	return g.Wait()
 }
 
@@ -129,7 +152,7 @@ func (info *Info) syncRemovedFiles(contextName string, toRemove []string) error 
 
 func (info *Info) infoPath() (string, error) {
 	if cswitch_dir == "" {
-		return "", errors.New("cman directory not set")
+		return "", errors.New("cswitch directory not set")
 	}
 	return filepath.Join(cswitch_dir, infoFileName), nil
 }
@@ -171,4 +194,35 @@ func (info *Info) SetDefaultContext(name string) error {
 	}
 	info.DefaultContext = name
 	return info.UpdateInfo()
+}
+
+func (info *Info) getTrackedFiles(paths []string) []string {
+	tracked, _ := info.splitTrackedAndUntracked(paths)
+	return tracked
+}
+
+func (info *Info) getUntrackedFiles(paths []string) []string {
+	_, untracked := info.splitTrackedAndUntracked(paths)
+	return untracked
+}
+
+func (info *Info) splitTrackedAndUntracked(paths []string) (tracked, untracked []string) {
+	tracked = make([]string, 0, len(paths))
+	untracked = make([]string, 0, len(paths))
+	for _, path := range paths {
+		if info.isTracked(path) {
+			tracked = append(tracked, path)
+		} else {
+			untracked = append(untracked, path)
+		}
+	}
+	return tracked, untracked
+}
+
+func (info *Info) isTracked(path string) bool {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		panic(fmt.Sprintf("failed to resolve %q: %v", path, err))
+	}
+	return slices.Contains(info.Tracking, abs)
 }

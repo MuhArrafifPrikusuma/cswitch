@@ -25,17 +25,20 @@ func findInfoDir() string {
 var cswitch_dir_path = findInfoDir()
 
 type track struct {
-	Files []string `arg:"positional" help:"files to track"`
+	Files         []string `arg:"positional" help:"files to track"`
+	All           bool     `arg:"-a, --all" help:"include all files"`
+	IgnoreTracked bool     `arg:"-i, --ignore" help:"ignore files that are already tracked"`
 }
 
 type untrack struct {
-	Files []string `arg:"positional" help:"files to untrack"`
-	All   bool     `arg:"-r, --recursive" help:"delist all tracked files"`
+	Files           []string `arg:"positional" help:"files to untrack"`
+	Recursive       bool     `arg:"-r, --recursive" help:"delist all tracked files"`
+	IgnoreUntracked bool     `arg:"-i, --ignore" help:"ignore files that aren't tracked"`
 }
 
 type remove struct {
-	ToRemove []string `arg:"positional" help:"remove context"`
-	All      bool     `arg:"-r, --recursive" help:"remove every context"`
+	ToRemove  []string `arg:"positional" help:"remove context"`
+	Recursive bool     `arg:"-r, --recursive" help:"remove every context"`
 }
 
 type create struct {
@@ -85,7 +88,10 @@ func cliArgs() []string {
 
 func (cmd *Command) GetInfo() (Info, error) {
 	var info Info
-	info.SetInfoDir(cmd.DirPath)
+	err := info.SetInfoDir(cmd.DirPath)
+	if err != nil {
+		return Info{}, err
+	}
 	ok, err := info.getInfo()
 	if err != nil {
 		return Info{}, err
@@ -107,11 +113,7 @@ func (cmd *Command) GetInfo() (Info, error) {
 	return info, nil
 }
 
-func (info *Info) AddTrackedFiles(rawPaths []string) error {
-	files, err := unwrapPaths(rawPaths)
-	if err != nil {
-		return err
-	}
+func (info *Info) AddTrackedFiles(files []string) error {
 	added := make([]string, 0, len(files))
 	for _, path := range files {
 		abs, err := normalizePathToTrack(path)
@@ -128,7 +130,7 @@ func (info *Info) AddTrackedFiles(rawPaths []string) error {
 		info.Tracking = info.Tracking[:len(info.Tracking)-len(added)]
 		return err
 	}
-	err = info.syncAllAddedFiles()
+	err := info.syncAllAddedFiles()
 	if err != nil {
 		return err
 	}
@@ -156,37 +158,42 @@ func (info *Info) AddTrackedFile(path string) error {
 //   - Symlinks are turned into regular files before untracking
 //     to prevent dangling links.
 //   - Sync all configuration context by removing untracked files across every context.
-func (info *Info) RemoveTrackedFiles(rawPaths []string) error {
-	paths, err := unwrapPaths(rawPaths)
-	if err != nil {
-		return err
-	}
+func (info *Info) RemoveTrackedFiles(paths []string) error {
 	if len(paths) == 0 {
-		log.Println("here somehow")
 		return nil
 	}
-	pathsMap, err := shortestUniquePaths(paths)
+
+	cands, err := getCandidatesFrom(paths)
 	if err != nil {
 		return err
 	}
+
 	toRemove := make([]string, 0, len(paths))
-	for k, v := range pathsMap {
-		found, ok := info.Paths[k]
-		if !ok || found != v {
-			return fmt.Errorf("%q not found within the tracking list", v)
-		}
+	for _, path := range paths {
+		canAdvance := true
+		for _, cand := range cands.ByPath[path] {
+			found, canAdvance := info.Paths[cand]
+			if !canAdvance || found != path {
+				continue
+			}
 
-		err = symlinkToRegularFile(v)
-		switch {
-		case errors.Is(err, ErrNotASymlink):
-		case err == nil:
-		default:
-			return err
-		}
+			err = symlinkToRegularFile(found)
+			switch {
+			case errors.Is(err, ErrNotASymlink):
+			case err == nil:
+			default:
+				return err
+			}
 
-		toRemove = append(toRemove, k)
-		delete(info.Paths, k)
+			toRemove = append(toRemove, cand)
+			delete(info.Paths, cand)
+			break
+		}
+		if !canAdvance {
+			return fmt.Errorf("%q not found within the tracking list", path)
+		}
 	}
+
 	info.Tracking = info.currentlyTracking()
 	err = info.syncAllRemovedFiles(toRemove)
 	if err != nil {
@@ -302,7 +309,7 @@ func (cmd *Command) remove(info *Info) error {
 	if cmd.Remove == nil {
 		return nil
 	}
-	if cmd.Remove.All {
+	if cmd.Remove.Recursive {
 		if len(info.Contexts) == 0 {
 			return nil
 		}
@@ -323,7 +330,27 @@ func (cmd *Command) track(info *Info) error {
 	if cmd.Track == nil {
 		return nil
 	}
-	return info.AddTrackedFiles(cmd.Track.Files)
+	toTrack := make([]string, 0, len(cmd.Track.Files))
+	dirs, files, err := separateFilesFromDirs(cmd.Track.Files)
+	if err != nil {
+		return err
+	}
+	toTrack = append(toTrack, files...)
+	flags := UnwrapDirsIgnoreAllHidden
+	if cmd.Track.All {
+		flags = 0
+	}
+
+	nestedFiles, err := unwrapDirs(dirs, flags)
+	if err != nil {
+		return err
+	}
+
+	toTrack = append(toTrack, nestedFiles...)
+	if cmd.Track.IgnoreTracked {
+		toTrack = info.getUntrackedFiles(toTrack)
+	}
+	return info.AddTrackedFiles(toTrack)
 }
 
 func (cmd *Command) untrack(info *Info) error {
@@ -331,8 +358,28 @@ func (cmd *Command) untrack(info *Info) error {
 		return nil
 	}
 	// NOTE: give warning for this later
-	if cmd.UnTrack.All {
+	if cmd.UnTrack.Recursive {
 		cmd.UnTrack.Files = info.Tracking
+	}
+
+	dirs, files, err := separateFilesFromDirs(cmd.UnTrack.Files)
+	if err != nil {
+		return err
+	}
+
+	nestedFiles, err := unwrapDirs(dirs, 0)
+	if err != nil {
+		return err
+	}
+	files = append(files, nestedFiles...)
+	files, err = toAbs(files)
+	if err != nil {
+		return err
+	}
+
+	cmd.UnTrack.Files = files
+	if cmd.UnTrack.IgnoreUntracked {
+		cmd.UnTrack.Files = info.getTrackedFiles(cmd.UnTrack.Files)
 	}
 	return info.RemoveTrackedFiles(cmd.UnTrack.Files)
 }

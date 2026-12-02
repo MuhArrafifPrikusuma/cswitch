@@ -19,8 +19,6 @@ func shortestUniquePaths(paths []string) (map[string]string, error) {
 	// contain cleaned absolute path as that will be used
 	// as a value to bring back short path to absolute path
 	cleaned := make([]string, 0, len(paths))
-	// parts of a absolute path
-	partsByPath := make(map[string][]string, len(paths))
 	// to map whether an absolute path appear twice
 	// if so, this function returns an error
 	seen := make(map[string]bool, len(paths))
@@ -34,27 +32,12 @@ func shortestUniquePaths(paths []string) (map[string]string, error) {
 			return nil, fmt.Errorf("duplicate tracked path \x1b[2m%q\x1b[0m", abs)
 		}
 		seen[abs] = true
-		parts, err := pathParts(abs)
-		if err != nil {
-			return nil, err
-		}
-		partsByPath[abs] = parts
 		cleaned = append(cleaned, abs)
 	}
 
-	candidatesByPath := make(map[string][]string, len(cleaned))
-	counts := make(map[string]int)
-	for _, abs := range cleaned {
-		parts := partsByPath[abs]
-		candidates := make([]string, 0, len(parts)+1)
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidates = append(candidates, filepath.Join(parts[i:]...))
-		}
-		candidates = append(candidates, filepath.Join(append([]string{rootMarker}, parts...)...))
-		candidatesByPath[abs] = candidates
-		for _, candidate := range candidates {
-			counts[candidate]++
-		}
+	cands, err := getCandidatesFrom(cleaned)
+	if err != nil {
+		return nil, err
 	}
 
 	result := make(map[string]string, len(cleaned))
@@ -65,8 +48,8 @@ func shortestUniquePaths(paths []string) (map[string]string, error) {
 		// the candidate will reveal longer and longer path. if the last
 		// candidate still appear more than once then it is impossibel to be unique
 		// and this function return error
-		for _, candidate := range candidatesByPath[abs] {
-			if counts[candidate] != 1 {
+		for _, candidate := range cands.ByPath[abs] {
+			if cands.counts[candidate] != 1 {
 				continue
 			}
 			result[candidate] = abs
@@ -77,6 +60,33 @@ func shortestUniquePaths(paths []string) (map[string]string, error) {
 		}
 	}
 	return result, nil
+}
+
+type candidates struct {
+	ByPath map[string][]string
+	counts map[string]uint
+}
+
+func getCandidatesFrom(absPaths []string) (candidates, error) {
+	var cand candidates
+	cand.ByPath = make(map[string][]string, len(absPaths))
+	cand.counts = make(map[string]uint)
+	for _, path := range absPaths {
+		parts, err := pathParts(path)
+		if err != nil {
+			return candidates{}, err
+		}
+		candidates := make([]string, 0, len(parts)+1)
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidates = append(candidates, filepath.Join(parts[i:]...))
+		}
+		candidates = append(candidates, filepath.Join(append([]string{rootMarker}, parts...)...))
+		cand.ByPath[path] = candidates
+		for _, candidate := range candidates {
+			cand.counts[candidate]++
+		}
+	}
+	return cand, nil
 }
 
 // split path into parts and remove trailing slashes
@@ -122,19 +132,39 @@ func isEmptyPath(path string) bool {
 	return path == "" || path == "." || path == ".."
 }
 
+func separateFilesFromDirs(paths []string) (dirs []string, files []string, err error) {
+	dirs = make([]string, 0, int(len(paths)/2))
+	files = make([]string, 0, int(len(paths)/2))
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if info.IsDir() {
+			dirs = append(dirs, path)
+			continue
+		}
+		files = append(files, path)
+	}
+	return dirs, files, nil
+}
+
+const (
+	UnwrapDirsIgnoreHiddenDirs  = 1 << 0
+	UnwrapDirsIgnoreHiddenFiles = 2 << 0
+	UnwrapDirsIgnoreAllHidden   = UnwrapDirsIgnoreHiddenDirs | UnwrapDirsIgnoreHiddenFiles
+)
+
 // automatically unwrap if there is directory within paths
-func unwrapPaths(paths []string) (allPaths []string, err error) {
+func unwrapDirs(paths []string, flags int) (allPaths []string, err error) {
 	var g errgroup.Group
 
 	ch := make(chan string, 128)
 	buffer := make([]string, 0, 128)
 	for _, path := range paths {
-		path, err = filepath.Abs(path)
-		if err != nil {
-			return nil, err
-		}
+		path = filepath.Clean(path)
 		g.Go(func() error {
-			return unwrapPath(path, ch)
+			return unwrapDir(path, ch, flags)
 		})
 	}
 	go func() {
@@ -150,25 +180,38 @@ func unwrapPaths(paths []string) (allPaths []string, err error) {
 	return buffer, nil
 }
 
-func unwrapPath(path string, ch chan string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if info.IsDir() {
-		return unwrapDir(path, ch)
-	}
-	ch <- path
-	return nil
-}
+// func unwrapPath(path string, ch chan string) (string, error) {
+// 	info, err := os.Stat(path)
+// 	if err != nil {
+// 		return "", err
+// 	}
+// 	if !info.IsDir() {
+// 		return "", unwrapDir(path, ch)
+// 	}
+// 	ch <- path
+// 	return "", nil
+// }
 
-func unwrapDir(basepath string, ch chan string) error {
+func unwrapDir(basepath string, ch chan string, flags int) error {
+	fmt.Println("flags:", flags)
 	return filepath.WalkDir(basepath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
+		shouldSkip := isHidden(path)
 		if d.IsDir() {
+			if (flags & UnwrapDirsIgnoreHiddenDirs) != 0 {
+				if shouldSkip {
+					return fs.SkipDir
+				}
+			}
 			return nil
+		}
+		if (flags & UnwrapDirsIgnoreHiddenFiles) != 0 {
+			fmt.Println("here")
+			if shouldSkip {
+				return nil
+			}
 		}
 		ch <- path
 		return nil
@@ -232,8 +275,10 @@ func findEmptyDirs(paths []string) ([]string, error) {
 var ErrNotADirectory = fmt.Errorf("not a directory")
 
 func isDirEmpty(dirPath string) (bool, error) {
-	if !safeRelativePath(dirPath) {
-		return false, fmt.Errorf("invalid path %q", dirPath)
+	if !filepath.IsAbs(dirPath) {
+		if !safeRelativePath(dirPath) {
+			return false, fmt.Errorf("invalid path %q", dirPath)
+		}
 	}
 	info, err := os.Stat(dirPath)
 	if err != nil {
@@ -266,16 +311,36 @@ func findNestedDirs(dirPath string) ([]string, error) {
 	return dirs, nil
 }
 
+func toAbs(paths []string) ([]string, error) {
+	buffer := make([]string, 0, len(paths))
+	for _, path := range paths {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		buffer = append(buffer, abs)
+	}
+	return buffer, nil
+}
+
 func ignoreHidden(paths []string) []string {
 	newPaths := make([]string, 0, len(paths))
 	for _, path := range paths {
-		_, file := filepath.Split(path)
-		if strings.HasPrefix(file, ".") {
+		if isHidden(path) {
 			continue
 		}
 		newPaths = append(newPaths, path)
 	}
 	return newPaths
+}
+
+func isHidden(path string) bool {
+	dir, file := filepath.Split(path)
+	check := file
+	if check == "" {
+		check = dir
+	}
+	return strings.HasPrefix(check, ".")
 }
 
 func containsValue(m map[string]string, value string) bool {
