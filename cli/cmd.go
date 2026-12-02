@@ -49,14 +49,22 @@ type use struct {
 	To string `arg:"positional" help:"change context to"`
 }
 
+type contextList struct{}
+
+type trackedList struct {
+	ShowLinks bool `arg:"-l, --show-links" help:"show links"`
+}
+
 type Command struct {
-	DirPath string   `arg:"--set-dir" help:"set custom info directory"`
-	Track   *track   `arg:"subcommand:track" help:"track files to symlink"`
-	UnTrack *untrack `arg:"subcommand:untrack" help:"untrack files and safely remove symlink"`
-	Create  *create  `arg:"subcommand:create" help:"create a new context"`
-	Use     *use     `arg:"subcommand:use" help:"switch active context"`
-	Remove  *remove  `arg:"subcommand:remove" help:"remove context"`
-	Rm      *remove  `arg:"subcommand:rm" help:"alias for remove"`
+	DirPath     string       `arg:"--set-dir" help:"set custom info directory"`
+	Track       *track       `arg:"subcommand:track" help:"track files to symlink"`
+	UnTrack     *untrack     `arg:"subcommand:untrack" help:"untrack files and safely remove symlink"`
+	Create      *create      `arg:"subcommand:create" help:"create a new context"`
+	Use         *use         `arg:"subcommand:use" help:"switch active context"`
+	Remove      *remove      `arg:"subcommand:remove" help:"remove context"`
+	Rm          *remove      `arg:"subcommand:rm" help:"alias for remove"`
+	TrackedList *trackedList `arg:"subcommand:tracked-ls" help:"list all tracked files"`
+	ContextList *contextList `arg:"subcommand:context-ls" help:"list all context"`
 }
 
 func TakeArgs() (cmd Command) {
@@ -217,6 +225,60 @@ func (info *Info) currentlyTracking() []string {
 	return toTrack
 }
 
+func (info *Info) printTrackedList() error {
+	writer := bufio.NewWriter(os.Stdout)
+	defer writer.Flush()
+
+	for _, track := range info.Tracking {
+		_, err := fmt.Fprintf(writer, "%s\n", track)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (info *Info) printTrackedListLinked() error {
+	writer := bufio.NewWriter(os.Stdout)
+	defer writer.Flush()
+
+	contextName := info.ActiveContext
+	var contextPath string
+	hasActiveContext := contextName != ""
+	if hasActiveContext {
+		contextPath = info.getContextPath(info.ActiveContext)
+	}
+
+	for targetRel, abs := range info.Paths {
+		var target string
+		if hasActiveContext {
+			target = filepath.Join(contextPath, targetRel)
+		} else {
+			target = "no active link"
+		}
+
+		_, err := fmt.Fprintf(writer, "%s -> %s\n", abs, target)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (info *Info) printContextList() error {
+	writer := bufio.NewWriter(os.Stdout)
+	defer writer.Flush()
+
+	for _, context := range info.Contexts {
+		_, err := fmt.Fprintf(writer, "%s\n", context)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // clean absolute path and ensure that it is a
 func normalizePathToTrack(path string) (string, error) {
 	abs, err := filepath.Abs(path)
@@ -289,6 +351,12 @@ func (cmd *Command) HandleCmd(info *Info) error {
 		return err
 	}
 	if err := cmd.remove(info); err != nil {
+		return err
+	}
+	if err := cmd.trackedList(info); err != nil {
+		return err
+	}
+	if err := cmd.contextList(info); err != nil {
 		return err
 	}
 	return nil
@@ -389,4 +457,21 @@ func (cmd *Command) use(info *Info) error {
 		return nil
 	}
 	return info.UseContext(cmd.Use.To)
+}
+
+func (cmd *Command) trackedList(info *Info) error {
+	if cmd.TrackedList == nil {
+		return nil
+	}
+	if cmd.TrackedList.ShowLinks {
+		return info.printTrackedListLinked()
+	}
+	return info.printTrackedList()
+}
+
+func (cmd *Command) contextList(info *Info) error {
+	if cmd.ContextList == nil {
+		return nil
+	}
+	return info.printContextList()
 }

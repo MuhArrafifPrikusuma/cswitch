@@ -193,7 +193,6 @@ func unwrapDirs(paths []string, flags int) (allPaths []string, err error) {
 // }
 
 func unwrapDir(basepath string, ch chan string, flags int) error {
-	fmt.Println("flags:", flags)
 	return filepath.WalkDir(basepath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
