@@ -207,7 +207,6 @@ func unwrapDir(basepath string, ch chan string, flags int) error {
 			return nil
 		}
 		if (flags & UnwrapDirsIgnoreHiddenFiles) != 0 {
-			fmt.Println("here")
 			if shouldSkip {
 				return nil
 			}

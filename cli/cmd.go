@@ -55,16 +55,30 @@ type trackedList struct {
 	ShowLinks bool `arg:"-l, --show-links" help:"show links"`
 }
 
+type setDefault struct {
+	ContextName string `arg:"positional" help:"set ContextName as default context"`
+}
+
+type currentActive struct{}
+
+type useDefault struct{}
+
+type showDefault struct{}
+
 type Command struct {
-	DirPath     string       `arg:"--set-dir" help:"set custom info directory"`
-	Track       *track       `arg:"subcommand:track" help:"track files to symlink"`
-	UnTrack     *untrack     `arg:"subcommand:untrack" help:"untrack files and safely remove symlink"`
-	Create      *create      `arg:"subcommand:create" help:"create a new context"`
-	Use         *use         `arg:"subcommand:use" help:"switch active context"`
-	Remove      *remove      `arg:"subcommand:remove" help:"remove context"`
-	Rm          *remove      `arg:"subcommand:rm" help:"alias for remove"`
-	TrackedList *trackedList `arg:"subcommand:tracked-ls" help:"list all tracked files"`
-	ContextList *contextList `arg:"subcommand:context-ls" help:"list all context"`
+	DirPath       string         `arg:"--set-dir" help:"set custom info directory"`
+	Track         *track         `arg:"subcommand:track" help:"track files to symlink"`
+	UnTrack       *untrack       `arg:"subcommand:untrack" help:"untrack files and safely remove symlink"`
+	Create        *create        `arg:"subcommand:create" help:"create a new context"`
+	Use           *use           `arg:"subcommand:use" help:"switch active context"`
+	Remove        *remove        `arg:"subcommand:remove" help:"remove context"`
+	Rm            *remove        `arg:"subcommand:rm" help:"alias for remove"`
+	TrackedList   *trackedList   `arg:"subcommand:tracked-ls" help:"list all tracked files"`
+	ContextList   *contextList   `arg:"subcommand:context-ls" help:"list all context"`
+	SetDefault    *setDefault    `arg:"subcommand:set-default"`
+	CurrentActive *currentActive `arg:"subcommand:ca" help:"show currently active context"`
+	UseDefault    *useDefault    `arg:"subcommand:default" help:"use default context"`
+	ShowDefault   *showDefault   `arg:"subcommand:sd" help:"show default context"`
 }
 
 func TakeArgs() (cmd Command) {
@@ -100,16 +114,19 @@ func (cmd *Command) GetInfo() (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+
 	ok, err := info.getInfo()
 	if err != nil {
 		return Info{}, err
 	}
+
 	if !ok {
 		if err := info.newInfo(); err != nil {
 			return Info{}, err
 		}
 		return info, nil
 	}
+
 	if info.Paths == nil {
 		if err := info.mapPaths(); err != nil {
 			return Info{}, err
@@ -118,6 +135,7 @@ func (cmd *Command) GetInfo() (Info, error) {
 			return Info{}, err
 		}
 	}
+
 	return info, nil
 }
 
@@ -133,18 +151,22 @@ func (info *Info) AddTrackedFiles(files []string) error {
 		}
 		added = append(added, abs)
 	}
+
 	info.Tracking = append(info.Tracking, added...)
 	if err := info.mapPaths(); err != nil {
 		info.Tracking = info.Tracking[:len(info.Tracking)-len(added)]
 		return err
 	}
+
 	err := info.syncAllAddedFiles()
 	if err != nil {
 		return err
 	}
+
 	if info.ActiveContext != "" {
 		return info.UseContext(info.ActiveContext)
 	}
+
 	return info.UpdateInfo()
 }
 
@@ -285,9 +307,11 @@ func normalizePathToTrack(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if cswitch_dir != "" && pathWithin(cswitch_dir, abs) {
 		return "", fmt.Errorf("cannot track files inside cswitch directory %q", cswitch_dir)
 	}
+
 	if _, err := pathParts(abs); err != nil {
 		return "", err
 	}
@@ -296,9 +320,11 @@ func normalizePathToTrack(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if info.IsDir() {
 		return "", fmt.Errorf("cannot track directory %q", abs)
 	}
+
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := filepath.EvalSymlinks(abs)
 		if err != nil {
@@ -309,9 +335,11 @@ func normalizePathToTrack(path string) (string, error) {
 			return "", err
 		}
 	}
+
 	if !info.Mode().IsRegular() {
 		return "", errors.New("only regular files can be tracked")
 	}
+
 	return abs, nil
 }
 
@@ -321,6 +349,26 @@ func removalConfirmation(toRemove []string) bool {
 
 		fmt.Println("this will remove following contexts:", toRemove)
 		fmt.Print("Are you sure you want to proceed? [y/n]: ")
+		if !scanner.Scan() {
+			return false
+		}
+		input := strings.ToLower(strings.TrimSpace(scanner.Text()))
+
+		switch input {
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		default:
+			fmt.Printf("Invalid input: %q please input a valid option\n", input)
+		}
+	}
+}
+
+func (info *Info) defaultContextOverrideConfirmation(newDefault string) bool {
+	scanner := bufio.NewScanner(os.Stdin)
+	for {
+		fmt.Printf("are you sure you want to override the default context %q with %q", info.DefaultContext, newDefault)
 		if !scanner.Scan() {
 			return false
 		}
@@ -359,6 +407,18 @@ func (cmd *Command) HandleCmd(info *Info) error {
 	if err := cmd.contextList(info); err != nil {
 		return err
 	}
+	if err := cmd.useDefault(info); err != nil {
+		return err
+	}
+	if err := cmd.setDefault(info); err != nil {
+		return err
+	}
+	if err := cmd.showDefault(info); err != nil {
+		return err
+	}
+	if err := cmd.currentActiveContext(info); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -366,6 +426,7 @@ func (cmd *Command) create(info *Info) error {
 	if cmd.Create == nil {
 		return nil
 	}
+
 	_, err := info.AddContext(cmd.Create.ContextName)
 	return err
 }
@@ -374,9 +435,11 @@ func (cmd *Command) remove(info *Info) error {
 	if cmd.Remove == nil {
 		cmd.Remove = cmd.Rm
 	}
+
 	if cmd.Remove == nil {
 		return nil
 	}
+
 	if cmd.Remove.Recursive {
 		if len(info.Contexts) == 0 {
 			return nil
@@ -388,9 +451,11 @@ func (cmd *Command) remove(info *Info) error {
 			return nil
 		}
 	}
+
 	if !removalConfirmation(cmd.Remove.ToRemove) {
 		return nil
 	}
+
 	return info.RemoveContexts(cmd.Remove.ToRemove)
 }
 
@@ -398,11 +463,13 @@ func (cmd *Command) track(info *Info) error {
 	if cmd.Track == nil {
 		return nil
 	}
+
 	toTrack := make([]string, 0, len(cmd.Track.Files))
 	dirs, files, err := separateFilesFromDirs(cmd.Track.Files)
 	if err != nil {
 		return err
 	}
+
 	toTrack = append(toTrack, files...)
 	flags := UnwrapDirsIgnoreAllHidden
 	if cmd.Track.All {
@@ -418,6 +485,7 @@ func (cmd *Command) track(info *Info) error {
 	if cmd.Track.IgnoreTracked {
 		toTrack = info.getUntrackedFiles(toTrack)
 	}
+
 	return info.AddTrackedFiles(toTrack)
 }
 
@@ -425,6 +493,7 @@ func (cmd *Command) untrack(info *Info) error {
 	if cmd.UnTrack == nil {
 		return nil
 	}
+
 	// NOTE: give warning for this later
 	if cmd.UnTrack.Recursive {
 		cmd.UnTrack.Files = info.Tracking
@@ -463,9 +532,11 @@ func (cmd *Command) trackedList(info *Info) error {
 	if cmd.TrackedList == nil {
 		return nil
 	}
+
 	if cmd.TrackedList.ShowLinks {
 		return info.printTrackedListLinked()
 	}
+
 	return info.printTrackedList()
 }
 
@@ -473,5 +544,57 @@ func (cmd *Command) contextList(info *Info) error {
 	if cmd.ContextList == nil {
 		return nil
 	}
+
 	return info.printContextList()
+}
+
+func (cmd *Command) setDefault(info *Info) error {
+	if cmd.SetDefault == nil {
+		return nil
+	}
+
+	if info.DefaultContext != "" {
+		if !info.defaultContextOverrideConfirmation(cmd.SetDefault.ContextName) {
+			return nil
+		}
+	}
+	return info.SetDefaultContext(cmd.SetDefault.ContextName)
+}
+
+func (cmd *Command) useDefault(info *Info) error {
+	if cmd.UseDefault == nil {
+		return nil
+	}
+
+	if info.DefaultContext == "" {
+		return errors.New("default context not set")
+	}
+
+	return info.UseDefaultContext()
+}
+
+func (cmd *Command) showDefault(info *Info) error {
+	if cmd.ShowDefault == nil {
+		return nil
+	}
+
+	if info.DefaultContext == "" {
+		fmt.Println("Default context not set")
+		return nil
+	}
+
+	fmt.Println(info.DefaultContext)
+	return nil
+}
+
+func (cmd *Command) currentActiveContext(info *Info) error {
+	if cmd.CurrentActive == nil {
+		return nil
+	}
+	if info.ActiveContext == "" {
+		fmt.Println("no active context")
+		return nil
+	}
+	fmt.Println(info.ActiveContext)
+	return nil
 }
