@@ -386,38 +386,24 @@ func (info *Info) defaultContextOverrideConfirmation(newDefault string) bool {
 }
 
 func (cmd *Command) HandleCmd(info *Info) error {
-	if err := cmd.use(info); err != nil {
-		return err
+	steps := []func(*Info) error{
+		cmd.use,
+		cmd.track,
+		cmd.untrack,
+		cmd.create,
+		cmd.remove,
+		cmd.trackedList,
+		cmd.contextList,
+		cmd.useDefault,
+		cmd.setDefault,
+		cmd.showDefault,
+		cmd.currentActiveContext,
 	}
-	if err := cmd.track(info); err != nil {
-		return err
-	}
-	if err := cmd.untrack(info); err != nil {
-		return err
-	}
-	if err := cmd.create(info); err != nil {
-		return err
-	}
-	if err := cmd.remove(info); err != nil {
-		return err
-	}
-	if err := cmd.trackedList(info); err != nil {
-		return err
-	}
-	if err := cmd.contextList(info); err != nil {
-		return err
-	}
-	if err := cmd.useDefault(info); err != nil {
-		return err
-	}
-	if err := cmd.setDefault(info); err != nil {
-		return err
-	}
-	if err := cmd.showDefault(info); err != nil {
-		return err
-	}
-	if err := cmd.currentActiveContext(info); err != nil {
-		return err
+
+	for _, step := range steps {
+		if err := step(info); err != nil {
+			return err
+		}
 	}
 	return nil
 }

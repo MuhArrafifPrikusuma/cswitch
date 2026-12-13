@@ -197,7 +197,7 @@ func unwrapDir(basepath string, ch chan string, flags int) error {
 		if err != nil {
 			return err
 		}
-		shouldSkip := isHidden(path)
+		shouldSkip := isHidden(path) && !isCwd(path)
 		if d.IsDir() {
 			if (flags & UnwrapDirsIgnoreHiddenDirs) != 0 {
 				if shouldSkip {
@@ -348,4 +348,8 @@ func containsValue(m map[string]string, value string) bool {
 		}
 	}
 	return false
+}
+
+func isCwd(path string) bool {
+	return path == "."
 }
