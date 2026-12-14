@@ -180,24 +180,12 @@ func unwrapDirs(paths []string, flags int) (allPaths []string, err error) {
 	return buffer, nil
 }
 
-// func unwrapPath(path string, ch chan string) (string, error) {
-// 	info, err := os.Stat(path)
-// 	if err != nil {
-// 		return "", err
-// 	}
-// 	if !info.IsDir() {
-// 		return "", unwrapDir(path, ch)
-// 	}
-// 	ch <- path
-// 	return "", nil
-// }
-
 func unwrapDir(basepath string, ch chan string, flags int) error {
 	return filepath.WalkDir(basepath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		shouldSkip := isHidden(path) && !isCwd(path)
+		shouldSkip := isHidden(path)
 		if d.IsDir() {
 			if (flags & UnwrapDirsIgnoreHiddenDirs) != 0 {
 				if shouldSkip {
@@ -338,7 +326,7 @@ func isHidden(path string) bool {
 	if check == "" {
 		check = dir
 	}
-	return strings.HasPrefix(check, ".")
+	return strings.HasPrefix(check, ".") && path != "."
 }
 
 func containsValue(m map[string]string, value string) bool {
@@ -348,8 +336,4 @@ func containsValue(m map[string]string, value string) bool {
 		}
 	}
 	return false
-}
-
-func isCwd(path string) bool {
-	return path == "."
 }
